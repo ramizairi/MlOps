@@ -1,93 +1,188 @@
-# Automatiser avec Prefect
+# Prédiction du churn bancaire — pipeline MLOps avec Prefect
 
-Projet de prédiction du départ des clients (Churn_Modelling.csv), Python 3.12.
-Les commandes suivantes se lancent à la racine du projet. Sur le Mac de démonstration,
-le projet TP-Prefect et le dossier ml_project sont voisins.
+Ce projet prédit si un client d'une banque va **quitter la banque (churn)** et
+automatise tout le cycle de vie du modèle avec **Prefect** : récupération du code,
+contrôle qualité, préparation des données, entraînement, évaluation, prédiction,
+planification des exécutions et déclenchement automatique à chaque `git push`.
 
-## Préparer la première exécution
+Réalisé dans le cadre du module MLOps (ESPRIT, 4DASi14) — ateliers 2 (modularisation)
+et 3 (automatisation avec Prefect).
 
-Sur une autre machine, créer un environnement avec python3.12 -m venv .venv,
-l’activer et exécuter python -m pip install -r requirements.txt. Placer le CSV
-fourni en cours à un emplacement connu. Installer Git et, pour un webhook public,
-le client officiel ngrok avec un compte configuré.
+## Le problème
 
-Depuis une archive ZIP, initialiser le dépôt avant d’utiliser le mode local.
-Ignorer cette étape dans un clone ou dans le projet déjà préparé sur le Mac.
+- **Données :** `Churn_Modelling.csv`, 10 000 clients, 14 colonnes.
+- **Cible :** `Exited` (1 = le client a quitté la banque, 0 = il est resté).
+  Environ **20 %** des clients sont partis.
+- **Variables utilisées (9) :** `CreditScore`, `Gender`, `Age`, `Tenure`, `Balance`,
+  `NumOfProducts`, `HasCrCard`, `IsActiveMember`, `EstimatedSalary`.
+  `RowNumber`, `CustomerId`, `Surname` et `Geography` sont retirées.
+- **Modèle :** `RandomForestClassifier` (100 arbres, `random_state=1`).
+- **Résultat :** **accuracy = 0,856** sur le jeu de test (20 %), contre environ 0,80
+  pour une référence qui prédirait toujours « reste ».
 
-    git init
-    git add .
-    git commit -m "Pipeline Prefect"
+Le jeu de données n'est pas versionné (voir `.gitignore`) : il est fourni par le cours
+et son chemin est donné par la variable `MLOPS_DATA`.
 
-## Démarrer sur le Mac de démonstration
+## Architecture
 
-Dans chaque terminal, commencer dans le dossier TP-Prefect et charger les variables
-du fichier local `.env.local` (non versionné, il contient aussi le secret du webhook) :
+```
+          git push
+GitHub ────────────► webhook ──► ngrok (URL https publique)
+                                    │  tunnel sortant
+                                    ▼
+                         webhook.py (FastAPI, port 8000)
+                         vérifie la signature HMAC
+                                    │  run_deployment("code/ml-pipeline-code")
+                                    ▼
+                         Prefect server (API + UI, port 4200)
+                                    │
+                                    ▼
+                         Worker : deploiement_prefect.py
+                         exécute les flows de pipeline_prefect.py
+                                    │
+                                    ▼
+                         artifacts/ : model.joblib, scaler.joblib, predictions.csv
+```
 
-    source .env.local
+## Structure du dépôt
 
-Il définit les variables suivantes :
+| Fichier | Rôle |
+|---|---|
+| `model_pipeline.py` | Code ML modulaire : `prepare_data`, `train_model`, `evaluate_model`, `save_model`, `load_model`, `predict` |
+| `main.py` | Exécution manuelle des étapes en ligne de commande (`--prepare`, `--train`, `--evaluate`, `--predict`, `--save`, `--load`) |
+| `pipeline_prefect.py` | Tasks et flows Prefect du pipeline |
+| `deploiement_prefect.py` | Enregistre chaque flow comme déploiement avec sa planification et lance le worker |
+| `webhook.py` | Récepteur du webhook GitHub qui déclenche le flow `code` |
+| `test_model_pipeline.py` | Tests unitaires : un cas normal et un cas limite par fonction |
+| `requirements.txt` | Dépendances avec versions figées |
 
-    source ../ml_project/.venv-prefect/bin/activate
-    export MLOPS_DATA="$(cd ../ml_project && pwd)/Churn_Modelling.csv"
-    export MLOPS_REPO="git@github.com:ramizairi/TP-Prefect.git"
-    export PREFECT_API_URL=http://127.0.0.1:4200/api
-    export PREFECT_HOME="$PWD/.prefect-local"
-    export MLOPS_ARTIFACTS="$PWD/artifacts"
+## Le code ML (`model_pipeline.py`)
 
-Sur une autre installation, adapter le chemin de l'environnement et du CSV.
-MLOPS_REPO accepte aussi une URL Git distante. Pour un dépôt privé, configurer
-l’accès Git de la machine sans écrire de jeton dans l’URL.
-Le runner charge les définitions des flows installées localement. Après une
-modification de ces définitions, mettre le clone du runner à jour et relancer son
-script. À chaque exécution, la première tâche clone le dépôt pour récupérer le
-module ML, les fichiers à contrôler, les tests et les dépendances.
+1. **`prepare_data`** : lecture du CSV, suppression des colonnes inutiles, encodage de
+   `Gender` (Female/Male → 0/1), suppression des lignes incomplètes, découpage
+   80 % entraînement / 20 % test, puis normalisation avec `StandardScaler`.
+   Le scaler est ajusté **uniquement sur l'entraînement** (pas de fuite de données) et
+   sauvegardé. Pour l'évaluation et la prédiction, `fit_scaler=False` recharge ce même
+   scaler afin que les nouvelles données soient transformées à l'identique.
+2. **`train_model`** : entraîne la forêt aléatoire.
+3. **`evaluate_model`** : calcule et affiche l'accuracy sur le jeu de test.
+4. **`save_model` / `load_model`** : sauvegarde et chargement du modèle avec `joblib`.
+5. **`predict`** : charge le modèle et renvoie 0/1 pour chaque client.
 
-1. Terminal 1 — lancer le service local.
+## Le pipeline Prefect (`pipeline_prefect.py`)
 
-       prefect server start --host 127.0.0.1
+Chaque étape est une **task** ; un **flow** enchaîne plusieurs tasks. La première task
+de chaque flow (`checkout`) **clone le dépôt GitHub** dans un dossier temporaire :
+le pipeline exécute toujours la version poussée du code.
 
-2. Terminal 2 — enregistrer les sept déploiements et garder le runner actif.
+| Task | Action |
+|---|---|
+| `checkout` | `git clone --depth 1` du dépôt (`MLOPS_REPO`) |
+| `install` | `pip install -r requirements.txt` |
+| `format_code` | Formatage avec **black** |
+| `lint` | Qualité du code avec **ruff** |
+| `security` | Analyse de sécurité avec **bandit** (sévérité moyenne et haute) |
+| `tests` | Tests unitaires avec **pytest** |
+| `prepare` | Préparation des données |
+| `train_model` | Entraînement |
+| `save` | Sauvegarde du modèle et de son scaler dans `artifacts/` |
+| `load` | Chargement du modèle |
+| `evaluate` | Calcul de l'accuracy |
+| `predict` | Prédictions écrites dans `artifacts/predictions.csv` |
+| `clean` | Suppression des artefacts générés |
 
-       python deploiement_prefect.py
+Les outils de qualité et de sécurité ne ciblent que `model_pipeline.py`, `main.py` et
+`pipeline_prefect.py`, pour ne pas analyser l'environnement virtuel.
 
-3. Terminal 3 — vérifier les déploiements et lancer le pipeline.
+### Flows et planification
 
-       prefect deployment ls
-       prefect deployment run all/ml-pipeline-all
-       prefect deployment run predict/ml-pipeline-predict
+| Flow | Étapes | Planification (Africa/Tunis) |
+|---|---|---|
+| `all` | checkout → install → black → ruff → bandit → pytest → prepare → train → save → evaluate | Tous les jours à 2 h (`0 2 * * *`) |
+| `train` | checkout → prepare → train → save | Chaque lundi à 3 h (`0 3 * * 1`) |
+| `predict` | checkout → prepare → predict | Toutes les heures (`0 * * * *`) |
+| `code` | checkout → install → black → ruff → bandit → pytest | Manuel, ou à chaque push via le webhook |
+| `evaluate` | checkout → prepare → load → evaluate | Manuel |
+| `install` | checkout → install | Manuel |
+| `clean` | checkout → clean | Manuel |
 
-Attendre la fin de all avant la première prédiction. Ouvrir http://127.0.0.1:4200
-pour consulter les tâches, les journaux et les prochaines exécutions. La machine,
-le serveur et le runner doivent rester disponibles aux horaires prévus.
-Le runner traite une exécution à la fois pour partager le dossier artifacts.
-clean efface uniquement les trois artefacts générés. Exécuter all ou train après clean.
+Le fuseau `Africa/Tunis` est précisé dans chaque planification : sans lui, Prefect
+utilise l'UTC et les exécutions auraient lieu une heure plus tard. Le worker traite
+une exécution à la fois (`limit=1`) pour que deux flows n'écrivent pas les artefacts
+en même temps.
 
-Pour lancer directement un flow ou vérifier les tests sans attendre la planification :
+## Webhook GitHub (`webhook.py`)
 
-    python pipeline_prefect.py --flow all
-    python -m pytest -q
+- GitHub envoie une requête `POST /github` à chaque push, via l'URL publique ngrok.
+- La requête est signée avec un secret partagé (HMAC-SHA256, en-tête
+  `X-Hub-Signature-256`) ; une signature incorrecte est refusée (**403**).
+- Seuls les événements `push` déclenchent le déploiement `code/ml-pipeline-code`.
+- L'identifiant de livraison GitHub sert de clé d'idempotence : une livraison renvoyée
+  ne lance pas deux exécutions.
 
-## Relier un dépôt GitHub
+## Tests (`test_model_pipeline.py`)
 
-Créer ou choisir un dépôt GitHub, pousser uniquement les fichiers suivis, puis
-définir MLOPS_REPO sur son URL et redémarrer le runner. Configurer un secret
-aléatoire identique dans le récepteur et dans les paramètres du webhook GitHub.
-Sous zsh, saisir le secret sans l’inscrire dans l’historique :
+13 tests sur un petit CSV fictif de 10 lignes et un `DummyClassifier` au comportement
+connu. Chaque fonction a un **cas normal** (résultat attendu) et un **cas limite**
+(fichier absent, données vides, tailles incohérentes → exception attendue). Un test
+supplémentaire vérifie que l'évaluation réutilise le scaler enregistré.
 
-    read -rs 'GITHUB_WEBHOOK_SECRET?Secret du webhook : '
-    export GITHUB_WEBHOOK_SECRET
-    python -m uvicorn webhook:app --host 127.0.0.1 --port 8000
+```bash
+python -m pytest -q
+```
 
-Dans un autre terminal, lancer ngrok http 8000. Dans Settings → Webhooks du dépôt,
-renseigner l’URL HTTPS du tunnel suivie de /github, le type application/json,
-le même secret et l’événement push. Garder la vérification SSL activée.
-Un push signé doit produire une livraison HTTP 200 avec un run_id. Retrouver
-cette exécution sous code/ml-pipeline-code dans Prefect. Une signature incorrecte
-renvoie 403. Arrêter ngrok à la fin de la démonstration.
+## Installation
 
-## Contenu du ZIP
+Prérequis : Python 3.12, Git, ngrok (compte configuré) pour le webhook.
 
-Le jeu de données du cours, les modèles, les secrets, les environnements Python
-et la base locale de Prefect sont exclus. Les douze cas normal/limite couvrent
-les six fonctions de model_pipeline.py. Un test supplémentaire vérifie que
-l’évaluation réutilise le scaler enregistré pendant l’entraînement.
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Variables d'environnement (à placer dans un fichier `.env.local`, non versionné) :
+
+```bash
+export MLOPS_DATA=/chemin/vers/Churn_Modelling.csv
+export MLOPS_REPO=git@github.com:ramizairi/TP-Prefect.git
+export MLOPS_ARTIFACTS="$PWD/artifacts"
+export PREFECT_API_URL=http://127.0.0.1:4200/api
+export PREFECT_HOME="$PWD/.prefect-local"
+export GITHUB_WEBHOOK_SECRET=...   # même valeur que dans GitHub
+```
+
+## Lancement
+
+Dans chaque terminal : `source .env.local`.
+
+| Terminal | Commande | Rôle |
+|---|---|---|
+| 1 | `prefect server start --host 127.0.0.1` | Serveur Prefect : base de données + UI sur http://127.0.0.1:4200 |
+| 2 | `python deploiement_prefect.py` | Enregistre les 7 déploiements et exécute les runs (worker) |
+| 3 | `prefect deployment run all/ml-pipeline-all` | Déclenchement manuel (`prefect deployment ls` pour la liste) |
+| 4 | `python -m uvicorn webhook:app --host 127.0.0.1 --port 8000` | Récepteur du webhook |
+| 5 | `ngrok http 8000` | URL publique pour GitHub |
+
+Dans GitHub (Settings → Webhooks) : URL `https://<url-ngrok>/github`, type
+`application/json`, même secret, événement `push`. Un push produit une livraison
+HTTP 200 et une exécution `code/ml-pipeline-code` visible dans Prefect.
+
+Exécution directe d'un flow, sans serveur :
+
+```bash
+python pipeline_prefect.py --flow all
+```
+
+Exécution manuelle des étapes ML :
+
+```bash
+python main.py --train
+python main.py --evaluate
+python main.py --predict
+```
+
+## Fichiers exclus du dépôt
+
+Données (`*.csv`), modèles générés (`*.joblib`, `artifacts/`), environnements virtuels,
+secrets (`.env*`), caches, journaux et base locale de Prefect (`.prefect-local/`).
