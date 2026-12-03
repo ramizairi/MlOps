@@ -20,11 +20,16 @@ Ignorer cette étape dans un clone ou dans le projet déjà préparé sur le Mac
 
 ## Démarrer sur le Mac de démonstration
 
-Dans chaque terminal, commencer dans le dossier TP-Prefect et charger les variables suivantes.
+Dans chaque terminal, commencer dans le dossier TP-Prefect et charger les variables
+du fichier local `.env.local` (non versionné, il contient aussi le secret du webhook) :
+
+    source .env.local
+
+Il définit les variables suivantes :
 
     source ../ml_project/.venv-prefect/bin/activate
     export MLOPS_DATA="$(cd ../ml_project && pwd)/Churn_Modelling.csv"
-    export MLOPS_REPO="file://$PWD"
+    export MLOPS_REPO="git@github.com:ramizairi/TP-Prefect.git"
     export PREFECT_API_URL=http://127.0.0.1:4200/api
     export PREFECT_HOME="$PWD/.prefect-local"
     export MLOPS_ARTIFACTS="$PWD/artifacts"
