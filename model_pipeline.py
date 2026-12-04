@@ -105,11 +105,12 @@ def load_model(model_path=DEFAULT_MODEL_PATH):
     return model
 
 
-def predict(features, model_path=DEFAULT_MODEL_PATH):
+def predict(features, model_path=DEFAULT_MODEL_PATH, *, model=None):
     """Prédit les étiquettes pour des caractéristiques déjà normalisées.
 
     Returns:
         np.ndarray des prédictions (0 = reste, 1 = quitte).
     """
-    model = joblib.load(model_path)
+    if model is None:
+        model = joblib.load(model_path)
     return np.asarray(model.predict(features))
