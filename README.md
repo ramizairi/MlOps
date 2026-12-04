@@ -8,7 +8,7 @@ planification des exécutions et déclenchement automatique à chaque `git push`
 Réalisé dans le cadre du module MLOps (ESPRIT, 4DASi14) — ateliers 2 (modularisation)
 et 3 (automatisation avec Prefect).
 
-## Le problème
+## Le problème test test
 
 - **Données :** `Churn_Modelling.csv`, 10 000 clients, 14 colonnes.
 - **Cible :** `Exited` (1 = le client a quitté la banque, 0 = il est resté).
