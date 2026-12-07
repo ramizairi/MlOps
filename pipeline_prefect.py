@@ -12,7 +12,13 @@ from tempfile import TemporaryDirectory
 from prefect import flow, task
 
 ROOT = Path(__file__).resolve().parent
-FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
+FILES = [
+    "model_pipeline.py",
+    "main.py",
+    "pipeline_prefect.py",
+    "app.py",
+    "streamlit_app.py",
+]
 DATA = Path(os.environ.get("MLOPS_DATA", ROOT / "Churn_Modelling.csv")).resolve()
 ART = Path(os.environ.get("MLOPS_ARTIFACTS", ROOT / "artifacts")).resolve()
 
@@ -179,10 +185,31 @@ def api_flow():
     serve_api()
 
 
+@task
+def serve_ui():
+    port = os.environ.get("MLOPS_UI_PORT", "8501")
+    command(
+        ROOT,
+        "streamlit",
+        "run",
+        "streamlit_app.py",
+        "--server.port",
+        port,
+        "--server.headless",
+        "true",
+    )
+
+
+@flow(name="ui", log_prints=True)
+def ui_flow():
+    serve_ui()
+
+
 FLOWS = {
     f.name: f
     for f in (
         api_flow,
+        ui_flow,
         all_flow,
         train_flow,
         predict_flow,
