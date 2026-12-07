@@ -6,6 +6,8 @@ prefect==3.9.6
 fastapi==0.165.1
 uvicorn==0.55.0
 httpx==0.29.0
+streamlit==1.68.0
+requests==2.34.2
 black==26.10.1
 ruff==0.17.6
 bandit==1.9.4
